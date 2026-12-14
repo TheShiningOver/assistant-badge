@@ -7,9 +7,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
@@ -24,98 +27,154 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
-/** Ecran unique : marche/arret, reunion, reglages, modele vocal, historique. */
+/** Ecran unique : mise en route en 4 etapes, marche/arret, reunion, reglages, historique. */
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private lateinit var status: TextView
     private lateinit var toggle: Button
     private lateinit var meeting: Button
-    private lateinit var modelBtn: Button
     private lateinit var history: TextView
+    private val steps = mutableListOf<Step>()
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var voiceProgress: String? = null
+    private val tick = object : Runnable { override fun run() { refresh(); ui.postDelayed(this, 1000) } }
+
+    /** Une etape de la mise en route : titre, explication, bouton, et test « c'est fait ? ». */
+    private inner class Step(val title: String, val why: String, val action: String, val done: () -> Boolean,
+                             val progress: () -> String? = { null }, val onClick: () -> Unit) {
+        lateinit var head: TextView
+        lateinit var btn: Button
+        fun refresh() {
+            val ok = done()
+            head.text = (if (ok) "✅  " else "⬜  ") + title
+            val p = progress()
+            btn.visibility = if (ok) View.GONE else View.VISIBLE
+            btn.isEnabled = p == null
+            btn.text = p ?: action
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         setContentView(buildUi())
-        askPermissions()
     }
 
     override fun onResume() {
         super.onResume()
         AssistantService.onUpdate = { runOnUiThread { refresh() } }
-        refresh()
+        ui.post(tick)
     }
 
-    override fun onPause() { AssistantService.onUpdate = null; super.onPause() }
+    override fun onPause() { AssistantService.onUpdate = null; ui.removeCallbacks(tick); super.onPause() }
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     private fun refresh() {
-        status.text = AssistantService.status
-        toggle.text = if (AssistantService.running) "⏹  Arrêter l'écoute" else "▶  Démarrer l'écoute"
+        steps.forEach { it.refresh() }
+        status.text = if (AssistantService.running) AssistantService.status
+            else if (!hasMic() || !ModelManager.ready(this)) "Termine les étapes 1 et 2, puis touche Démarrer."
+            else "Prêt. Touche Démarrer, puis dis « ${prefs.wakeWord} »."
+        toggle.text = if (AssistantService.running) "⏹  ARRÊTER" else "▶  DÉMARRER"
+        toggle.background = round(if (AssistantService.running) "#ef4444" else "#22c55e")
         meeting.text = if (AssistantService.inMeeting) "Terminer la réunion" else "Démarrer une réunion"
         meeting.isEnabled = AssistantService.running
-        modelBtn.visibility = if (ModelManager.ready(this)) View.GONE else View.VISIBLE
         history.text = synchronized(AssistantService.history) { AssistantService.history.joinToString("\n\n") }
             .ifBlank { "Rien pour l'instant." }
     }
+
+    private fun round(color: String) = GradientDrawable().apply { cornerRadius = 40f; setColor(Color.parseColor(color)) }
 
     // ---------------------------------------------------------------- interface
 
     @SuppressLint("SetTextI18n")
     private fun buildUi(): View {
         val dp = resources.displayMetrics.density
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding((16 * dp).toInt(), (24 * dp).toInt(), (16 * dp).toInt(), (24 * dp).toInt()) }
-        fun title(t: String) = col.addView(TextView(this).apply { text = t; textSize = 18f; setTypeface(null, Typeface.BOLD); setPadding(0, (18 * dp).toInt(), 0, (6 * dp).toInt()) })
-        fun note(t: String) = TextView(this).apply { text = t; textSize = 13f; setTextColor(Color.GRAY) }.also { col.addView(it) }
-        fun button(t: String, f: () -> Unit) = Button(this).apply { text = t; setOnClickListener { f() } }.also { col.addView(it) }
+        fun px(v: Int) = (v * dp).toInt()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(px(18), px(28), px(18), px(28)) }
+        fun title(t: String) = col.addView(TextView(this).apply { text = t; textSize = 19f; setTypeface(null, Typeface.BOLD); setPadding(0, px(22), 0, px(6)) })
+        fun note(t: String, parent: LinearLayout = col) = TextView(this).apply { text = t; textSize = 14f; setTextColor(Color.GRAY) }.also { parent.addView(it) }
+        fun button(t: String, parent: LinearLayout = col, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }.also { parent.addView(it) }
 
-        col.addView(TextView(this).apply { text = "Assistant Badge"; textSize = 24f; setTypeface(null, Typeface.BOLD) })
-        status = TextView(this).apply { textSize = 15f; setPadding(0, (6 * dp).toInt(), 0, (10 * dp).toInt()) }
+        col.addView(TextView(this).apply { text = "Assistant Badge"; textSize = 26f; setTypeface(null, Typeface.BOLD) })
+        status = TextView(this).apply { textSize = 16f; setPadding(0, px(6), 0, px(6)) }
         col.addView(status)
 
-        modelBtn = button("Télécharger le modèle vocal (41 Mo, une seule fois)") { downloadModel() }
-        toggle = button("") { toggleService() }
+        // --- Mise en route
+        title("Mise en route")
+        steps += Step("1. Autoriser le micro", "Pour t'entendre. Rien n'est envoyé sur Internet.", "Autoriser",
+            done = { hasMic() }, onClick = { askPermissions() })
+        steps += Step("2. Installer la voix (41 Mo)", "Pour reconnaître ce que tu dis, sans réseau.", "Télécharger",
+            done = { ModelManager.ready(this) }, progress = { voiceProgress }, onClick = { downloadVoice() })
+        steps += Step("3. Installer le cerveau IA (${Brain.SIZE_LABEL}, facultatif)",
+            "Pour répondre à tes questions et résumer les réunions. En Wi-Fi, 10 à 20 min. Sans lui, la dictée, la traduction et les transcriptions marchent quand même.",
+            "Télécharger", done = { Brain.ready(this) }, progress = { Brain.downloadStatus(this) }, onClick = {
+                Brain.startDownload(this)
+                Toast.makeText(this, "Le téléchargement continue même si tu fermes l'appli.", Toast.LENGTH_LONG).show()
+            })
+        steps += Step("4. Laisser l'appli écouter en continu", "Sinon le téléphone la coupe pour économiser la batterie.", "Autoriser",
+            done = { getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName) },
+            onClick = { askBatteryExemption() })
+        steps.forEach { s ->
+            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, px(8), 0, px(8)) }
+            s.head = TextView(this).apply { textSize = 16f; setTypeface(null, Typeface.BOLD) }.also { card.addView(it) }
+            note(s.why, card)
+            s.btn = button(s.action, card) { s.onClick() }
+            col.addView(card)
+        }
+
+        // --- Marche / arret
+        toggle = Button(this).apply {
+            textSize = 22f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD); setPadding(0, px(18), 0, px(18))
+            setOnClickListener { toggleService() }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = px(18) }
+        }
+        col.addView(toggle)
         meeting = button("") {
             if (!AssistantService.inMeeting) Toast.makeText(this, "Préviens les participants avant d'enregistrer.", Toast.LENGTH_LONG).show()
             startService(Intent(this, AssistantService::class.java)
                 .setAction(if (AssistantService.inMeeting) AssistantService.ACTION_MEETING_END else AssistantService.ACTION_MEETING_START))
         }
 
-        title("Comment parler à l'assistant")
-        note("Dis le mot d'activation, attends le bip, puis parle :\n" +
-            "• « note … » ou « dicte … » : texte propre, copié dans le presse-papiers\n" +
-            "• « traduis en anglais … » : traduction lue à voix haute\n" +
-            "• « démarre la réunion » / « fin de la réunion » : compte rendu automatique\n" +
-            "• toute autre question : réponse courte de l'IA de Katana")
+        // --- Mode d'emploi
+        title("Que dire ?")
+        note("Dis « ${prefs.wakeWord} », attends le bip, puis :\n\n" +
+            "• « note que j'appelle la pharmacie demain »\n   → texte copié, prêt à coller\n\n" +
+            "• « traduis en anglais où est la gare »\n   → traduction lue à voix haute\n\n" +
+            "• « démarre la réunion », puis « ${prefs.wakeWord} … fin de la réunion »\n   → compte rendu copié\n\n" +
+            "• « quelle heure est-il », ou n'importe quelle question\n   → réponse à voix haute (cerveau IA)")
 
+        // --- Reglages
         title("Réglages")
-        note("Mot d'activation (mot courant, 2 syllabes ou plus : « albert », « bonjour albert »)")
+        note("Mot d'activation : un mot courant, 2 syllabes ou plus")
         val wake = EditText(this).apply { setText(prefs.wakeWord); inputType = InputType.TYPE_CLASS_TEXT }.also { col.addView(it) }
-        note("Adresse de Katana (Tailscale)")
-        val url = EditText(this).apply { setText(prefs.serverUrl); inputType = InputType.TYPE_TEXT_VARIATION_URI }.also { col.addView(it) }
-        val bt = CheckBox(this).apply { text = "Utiliser le micro Bluetooth (badge)"; isChecked = prefs.useBluetooth }.also { col.addView(it) }
-        val speak = CheckBox(this).apply { text = "Lire les réponses à voix haute"; isChecked = prefs.speak }.also { col.addView(it) }
-        note("Sensibilité du mot d'activation")
+        note("Sensibilité")
         val sens = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         listOf("Stricte", "Normale", "Réactive").forEachIndexed { i, t ->
             sens.addView(RadioButton(this).apply { id = i + 1; text = t; isChecked = prefs.sensitivity == i + 1 })
         }
         col.addView(sens)
+        val speak = CheckBox(this).apply { text = "Lire les réponses à voix haute"; isChecked = prefs.speak }.also { col.addView(it) }
+        val bt = CheckBox(this).apply { text = "Écouter avec le badge Bluetooth"; isChecked = prefs.useBluetooth }.also { col.addView(it) }
+        val katana = CheckBox(this).apply { text = "Option avancée : traiter sur mon PC (Katana)"; isChecked = prefs.useKatana }.also { col.addView(it) }
+        val url = EditText(this).apply { hint = "https://katana.xxxx.ts.net"; setText(prefs.serverUrl); inputType = InputType.TYPE_TEXT_VARIATION_URI }
+            .also { col.addView(it) }
+        url.visibility = if (prefs.useKatana) View.VISIBLE else View.GONE
+        katana.setOnCheckedChangeListener { _, on -> url.visibility = if (on) View.VISIBLE else View.GONE }
         button("Enregistrer les réglages") {
             prefs.wakeWord = wake.text.toString(); wake.setText(prefs.wakeWord)
-            prefs.serverUrl = url.text.toString(); prefs.useBluetooth = bt.isChecked
-            prefs.speak = speak.isChecked; prefs.sensitivity = sens.checkedRadioButtonId
-            Toast.makeText(this, if (AssistantService.running) "Enregistré. Arrête puis relance l'écoute pour appliquer." else "Enregistré.", Toast.LENGTH_LONG).show()
+            prefs.sensitivity = sens.checkedRadioButtonId; prefs.speak = speak.isChecked
+            prefs.useBluetooth = bt.isChecked; prefs.useKatana = katana.isChecked; prefs.serverUrl = url.text.toString()
+            if (prefs.useKatana) Thread { val r = Api(prefs.serverUrl).health(); runOnUiThread { Toast.makeText(this, r, Toast.LENGTH_LONG).show() } }.start()
+            Toast.makeText(this, if (AssistantService.running) "Enregistré. Arrête puis redémarre pour appliquer." else "Enregistré.", Toast.LENGTH_LONG).show()
         }
-        button("Tester la connexion à Katana") {
-            prefs.serverUrl = url.text.toString()
-            Thread { val r = Api(prefs.serverUrl).health(); runOnUiThread { Toast.makeText(this, r, Toast.LENGTH_LONG).show() } }.start()
-        }
-        button("Empêcher le téléphone de couper l'écoute (batterie)") { askBatteryExemption() }
 
         title("Historique")
         history = TextView(this).apply { textSize = 14f; setTextIsSelectable(true) }
         col.addView(history)
+        note("\nLes comptes rendus et les notes sont aussi enregistrés dans Android/data/app.assistantbadge/files/")
         return ScrollView(this).apply { addView(col) }
     }
 
@@ -124,20 +183,20 @@ class MainActivity : Activity() {
     private fun toggleService() {
         val i = Intent(this, AssistantService::class.java)
         if (AssistantService.running) { startService(i.setAction(AssistantService.ACTION_STOP)); return }
-        if (!ModelManager.ready(this)) { Toast.makeText(this, "Télécharge d'abord le modèle vocal.", Toast.LENGTH_LONG).show(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) { askPermissions(); return }
+        if (!hasMic()) { askPermissions(); return }
+        if (!ModelManager.ready(this)) { Toast.makeText(this, "Étape 2 : installe d'abord la voix.", Toast.LENGTH_LONG).show(); return }
         startForegroundService(i)
     }
 
-    private fun downloadModel() {
-        modelBtn.isEnabled = false
+    private fun downloadVoice() {
+        voiceProgress = "Téléchargement…"
         Thread {
             try {
-                ModelManager.download(this) { p -> runOnUiThread { modelBtn.text = "Téléchargement… $p %" } }
-                runOnUiThread { Toast.makeText(this, "Modèle prêt.", Toast.LENGTH_SHORT).show(); refresh() }
+                ModelManager.download(this) { p -> voiceProgress = "Téléchargement… $p %" }
             } catch (e: Exception) {
-                runOnUiThread { modelBtn.isEnabled = true; modelBtn.text = "Réessayer le téléchargement"; Toast.makeText(this, "Échec : ${e.message}", Toast.LENGTH_LONG).show() }
+                runOnUiThread { Toast.makeText(this, "Échec : vérifie ta connexion et réessaie.", Toast.LENGTH_LONG).show() }
             }
+            voiceProgress = null
         }.start()
     }
 
@@ -151,8 +210,6 @@ class MainActivity : Activity() {
 
     @SuppressLint("BatteryLife")
     private fun askBatteryExemption() {
-        val pm = getSystemService(PowerManager::class.java)!!
-        if (pm.isIgnoringBatteryOptimizations(packageName)) { Toast.makeText(this, "Déjà fait.", Toast.LENGTH_SHORT).show(); return }
         startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
     }
 }

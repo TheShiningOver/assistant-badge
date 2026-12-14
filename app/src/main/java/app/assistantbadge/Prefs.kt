@@ -12,8 +12,17 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putString("wake", normalize(v)).apply()
 
     var serverUrl: String
-        get() = sp.getString("server", "https://katana.xxxx.ts.net") ?: ""
+        get() = sp.getString("server", "") ?: ""
         set(v) = sp.edit().putString("server", v.trim().trimEnd('/')).apply()
+
+    /** Option : envoyer a Katana au lieu de tout traiter sur le telephone. */
+    var useKatana: Boolean
+        get() = sp.getBoolean("katana", false)
+        set(v) = sp.edit().putBoolean("katana", v).apply()
+
+    var setupDone: Boolean
+        get() = sp.getBoolean("setup", false)
+        set(v) = sp.edit().putBoolean("setup", v).apply()
 
     var useBluetooth: Boolean
         get() = sp.getBoolean("bt", false)

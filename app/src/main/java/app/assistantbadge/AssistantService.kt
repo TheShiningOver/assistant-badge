@@ -38,7 +38,7 @@ import kotlin.math.sqrt
 
 /**
  * Service au premier plan : ecoute le mot d'activation en local (Vosk), puis
- * enregistre la commande, l'envoie a Katana et lit la reponse a voix haute.
+ * comprend la commande sur le telephone (Katana en option) et lit la reponse a voix haute.
  */
 class AssistantService : Service(), TextToSpeech.OnInitListener {
 
@@ -111,8 +111,8 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         stop = true
         worker?.join(1500)
-        if (inMeeting) endMeeting()
         running = false
+        if (inMeeting) endMeeting()
         setStatus("Arrêté")
         wakeLock?.let { if (it.isHeld) it.release() }
         tts.shutdown()
@@ -140,6 +140,9 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
         val model = Model(ModelManager.dir(this).path)
         val recog = Recognizer(model, rate.toFloat(), JSONArray(listOf(wake, "[unk]")).toString())
         recog.setWords(true)
+        val full = Recognizer(model, rate.toFloat())          // vocabulaire complet : commandes
+        var meet: Recognizer? = null                           // transcription de reunion en direct
+        var meetMs = 0L
         rec.startRecording()
         if (missing.isEmpty()) setStatus("À l'écoute de « $wake »" + (btDevice?.let { " · micro : ${it.productName}" } ?: ""))
 
@@ -154,7 +157,16 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                 val n = rec.read(frame, 0, frame.size)
                 if (n <= 0) continue
                 for (i in 0 until n) { bytes[2 * i] = (frame[i].toInt() and 0xff).toByte(); bytes[2 * i + 1] = (frame[i].toInt() shr 8).toByte() }
-                meetingOut?.write(bytes, 0, n * 2)
+                try { meetingOut?.write(bytes, 0, n * 2) } catch (_: java.io.IOException) {}
+                if (inMeeting) {
+                    if (meet == null) { meet = Recognizer(model, rate.toFloat()); meetMs = 0 }
+                    if (meet!!.acceptWaveForm(frame, n)) appendTranscript(meetMs, JSONObject(meet!!.result).optString("text"))
+                    meetMs += 100
+                } else if (meet != null) {
+                    appendTranscript(meetMs, JSONObject(meet!!.finalResult).optString("text"))
+                    meet!!.close(); meet = null
+                    meetingDone()
+                }
                 var sum = 0.0; for (i in 0 until n) sum += frame[i].toDouble() * frame[i]
                 val rms = sqrt(sum / n)
 
@@ -171,20 +183,22 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
                     }
                     State.COMMAND -> {
                         cmd.write(bytes, 0, n * 2); elapsedMs += 100
+                        full.acceptWaveForm(frame, n)
                         if (rms > max(noise * 2.5, 400.0)) { speech = true; silenceMs = 0 } else if (speech) silenceMs += 100
                         val done = (speech && silenceMs >= 1200) || elapsedMs >= 30_000
-                        if (!speech && elapsedMs >= 6000) { beep(false); backToListen() }
+                        if (!speech && elapsedMs >= 6000) { beep(false); full.reset(); backToListen() }
                         else if (done) {
                             state = State.BUSY; beep(false)
                             val pcm = cmd.toByteArray()
-                            pool.execute { handleCommand(pcm) }
+                            val heard = JSONObject(full.finalResult).optString("text"); full.reset()
+                            pool.execute { handleCommand(heard, pcm) }
                         }
                     }
                     State.BUSY -> Unit
                 }
             }
         } finally {
-            rec.stop(); rec.release(); recog.close(); model.close()
+            rec.stop(); rec.release(); recog.close(); full.close(); meet?.close(); model.close()
             if (btDevice != null || prefs.useBluetooth) releaseBluetooth(am)
         }
     }
@@ -226,23 +240,26 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     // ---------------------------------------------------------------- commandes
 
-    private fun handleCommand(pcm: ByteArray) {
-        setStatus("Katana réfléchit…")
+    private fun handleCommand(heardLocal: String, pcm: ByteArray) {
+        setStatus("Je réfléchis…")
         try {
-            val j = Api(prefs.serverUrl).command(pcm, inMeeting)
-            val heard = j.optString("heard")
-            val reply = j.optString("reply")
-            when (j.optString("action")) {
-                "copy" -> copy(j.optString("text"))
+            var heard = heardLocal
+            val r: Reply = if (prefs.useKatana && prefs.serverUrl.startsWith("http")) {
+                val j = Api(prefs.serverUrl).command(pcm, inMeeting)
+                heard = j.optString("heard", heardLocal)
+                Reply(j.optString("reply"), j.optString("action"), j.optString("text"), j.optString("lang", "fr"))
+            } else Commands.handle(this, heardLocal, inMeeting)
+            when (r.action) {
+                "copy" -> copy(r.text)
                 "meeting_start" -> startMeeting()
                 "meeting_stop" -> endMeeting()
             }
-            addHistory("« $heard »\n→ $reply")
-            notifyResult(heard.ifBlank { "Commande" }, reply)
-            speak(reply, j.optString("lang", "fr"))
+            addHistory("« $heard »\n→ ${r.reply}" + if (r.action == "copy" && r.text != r.reply) "\n${r.text}" else "")
+            notifyResult(heard.ifBlank { "Commande" }, if (r.action == "copy") r.text else r.reply)
+            speak(r.reply, r.lang)
         } catch (e: Exception) {
             addHistory("Erreur : ${e.message}")
-            speak("Katana ne répond pas.", "fr")
+            speak(if (prefs.useKatana) "Katana ne répond pas." else "Désolé, une erreur s'est produite.", "fr")
         }
     }
 
@@ -264,36 +281,63 @@ class AssistantService : Service(), TextToSpeech.OnInitListener {
 
     // ---------------------------------------------------------------- reunion
 
+    private val transcript = StringBuilder()
+    private var meetingName = ""
+
+    private fun appendTranscript(ms: Long, text: String) {
+        if (text.isBlank()) return
+        val sec = ms / 1000
+        synchronized(transcript) { transcript.append(String.format(Locale.FRANCE, "[%02d:%02d] %s\n", sec / 60, sec % 60, text)) }
+    }
+
     @Synchronized private fun startMeeting() {
         if (inMeeting || !running) return
-        val dir = getExternalFilesDir("reunions") ?: filesDir
-        val name = "reunion_" + SimpleDateFormat("yyyy-MM-dd_HH'h'mm", Locale.FRANCE).format(Date()) + ".wav"
-        val f = File(dir, name)
-        val out = BufferedOutputStream(f.outputStream(), 64 * 1024)
-        Api.startWav(out)
-        meetingFile = f; meetingOut = out; inMeeting = true
+        meetingName = "reunion_" + SimpleDateFormat("yyyy-MM-dd_HH'h'mm", Locale.FRANCE).format(Date())
+        synchronized(transcript) { transcript.setLength(0) }
+        if (prefs.useKatana) {
+            val f = File(getExternalFilesDir("reunions") ?: filesDir, "$meetingName.wav")
+            val out = BufferedOutputStream(f.outputStream(), 64 * 1024)
+            Api.startWav(out)
+            meetingFile = f; meetingOut = out
+        }
+        inMeeting = true
         backToListen()
     }
 
+    /** Demande la fin : la boucle audio termine la transcription puis appelle meetingDone(). */
     @Synchronized private fun endMeeting() {
-        val out = meetingOut ?: return
-        meetingOut = null; inMeeting = false
-        out.flush(); out.close()
-        val f = meetingFile ?: return
-        Api.finalizeWav(f)
-        setStatus("Compte rendu en cours sur Katana…")
+        if (!inMeeting) return
+        inMeeting = false
+        val o = meetingOut; meetingOut = null
+        try { o?.flush(); o?.close() } catch (_: java.io.IOException) {}
+        if (!running) meetingDone()
+    }
+
+    private fun meetingDone() {
+        val text = synchronized(transcript) { transcript.toString() }
+        val wav = meetingFile; meetingFile = null
+        setStatus("Compte rendu en cours…")
         pool.execute {
+            val dir = getExternalFilesDir("reunions") ?: filesDir
             try {
-                val j = Api(prefs.serverUrl).meeting(f, f.nameWithoutExtension)
-                val md = j.optString("markdown")
-                File(f.parentFile, f.nameWithoutExtension + ".md").writeText(md)
-                f.delete() // l'audio n'est plus utile : la transcription est sur Katana et dans le .md
+                val md: String = if (wav != null) {
+                    Api.finalizeWav(wav)
+                    Api(prefs.serverUrl).meeting(wav, meetingName).optString("markdown").also { wav.delete() }
+                } else {
+                    val head = "# Réunion du " + SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date()) + "\n\n"
+                    val resume = if (Brain.ready(this) && text.isNotBlank())
+                        "## Compte rendu\n\n" + Brain.summarize(this, text) + "\n\n"
+                    else "_Installe le cerveau IA pour obtenir un compte rendu automatique._\n\n"
+                    head + resume + "## Transcription\n\n" + text.ifBlank { "(aucune parole reconnue)" }
+                }
+                File(dir, "$meetingName.md").writeText(md)
                 copy(md)
                 notifyResult("Compte rendu prêt (copié)", md.take(3000))
-                addHistory("Réunion : compte rendu prêt")
+                addHistory("Réunion : compte rendu prêt (${dir.name}/$meetingName.md)")
                 speak("Le compte rendu de la réunion est prêt.", "fr")
             } catch (e: Exception) {
-                notifyResult("Compte rendu impossible", "L'audio est conservé : ${f.name}. ${e.message}")
+                File(dir, "$meetingName.md").writeText("# Transcription\n\n$text")
+                notifyResult("Compte rendu impossible", "La transcription est enregistrée. ${e.message}")
                 backToListen()
             }
         }
