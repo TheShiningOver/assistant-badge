@@ -1,45 +1,37 @@
 # Assistant Badge : appli Android avec mot d'activation
 
-Tu dis ton mot (par défaut « albert »), un bip retentit, tu parles. Le téléphone repère le mot **hors ligne** (Vosk), puis envoie ta phrase à **Katana**, qui la transcrit (Whisper), la comprend et répond (Ollama). La réponse est lue à voix haute.
+Tu dis ton mot (par défaut « albert »), un bip retentit, tu parles. **Tout se passe sur le téléphone**, sans Internet une fois installé. Katana est une option facultative.
 
-```
-Badge ou micro du téléphone
-   └─► Vosk sur le téléphone : « albert » ? ──bip──► enregistre la commande (s'arrête au silence)
-          └─► HTTPS Tailscale ─► Katana : Whisper → règles → Ollama ─► réponse lue + notification
-```
+| Brique | Rôle | Taille | Licence |
+|---|---|---|---|
+| Vosk (modèle français) | Mot d'activation + reconnaissance de ta voix | 41 Mo | Apache 2.0 |
+| ML Kit Translation | Traduction hors ligne | ~30 Mo par langue, téléchargée à la 1re utilisation | Gratuit (Google) |
+| Gemma 4 E2B (« cerveau IA ») | Questions libres, mise au propre, comptes rendus | 2,6 Go, facultatif | Apache 2.0 |
 
-## Commandes vocales
+## Ce que tu peux dire (après le bip)
 
-| Tu dis (après le bip) | Résultat |
-|---|---|
-| « note que je dois rappeler la pharmacie » | Texte remis au propre, copié dans le presse-papiers, ajouté à `notes_vocales.md` sur Katana |
-| « traduis en anglais : où est la gare ? » | Traduction lue dans la langue cible et copiée (13 langues) |
-| « démarre la réunion » | Enregistrement continu ; l'écoute du mot reste active |
-| « [mot], fin de la réunion » | Compte rendu structuré : notification, presse-papiers, fichier .md sur Katana |
-| N'importe quelle question | Réponse courte d'Ollama, lue à voix haute |
+| Tu dis | Résultat | Cerveau IA nécessaire ? |
+|---|---|---|
+| « note que je dois rappeler la pharmacie » | Texte copié, prêt à coller, et ajouté au fichier de notes | Non (avec lui : ponctuation propre) |
+| « traduis en anglais où est la gare » | Traduction lue à voix haute et copiée (13 langues) | Non |
+| « démarre la réunion » | Transcription en direct pendant la réunion | Non |
+| « [mot] … fin de la réunion » | Compte rendu copié + fichier .md | Pour le résumé, oui ; sinon transcription seule |
+| « quelle heure est-il », « quel jour on est » | Réponse immédiate | Non |
+| N'importe quelle autre question | Réponse courte à voix haute | Oui |
 
-## Installation
+## Installer en 5 minutes
 
-### 1. Katana
+1. Sur le téléphone, ouvre le dépôt GitHub → **Actions** → la dernière ligne verte → **AssistantBadge-apk** (en bas).
+2. Ouvre le zip téléchargé, puis le fichier `.apk`. Si Android le demande, autorise l'installation pour cette appli.
+3. Ouvre **Assistant Badge** et suis les 4 étapes de l'écran :
+   1. **Autoriser le micro**
+   2. **Installer la voix** (41 Mo)
+   3. **Installer le cerveau IA** (2,6 Go, en Wi-Fi, facultatif : tu peux le faire plus tard)
+   4. **Laisser l'appli écouter en continu**
+4. Nothing Phone, en plus : Paramètres → Applis → Assistant Badge → Batterie → **Sans restriction**.
+5. Touche **DÉMARRER**. Dis « albert », attends le bip, parle.
 
-Remplace `server_assistant.py` par celui du dossier `serveur/` de ce dépôt (il ajoute les routes `/command` et `/meeting`), puis relance `start_assistant.bat`. Tailscale reste configuré comme pour l'appli web : `tailscale serve --bg 9000`.
-
-### 2. Récupérer l'APK
-
-1. Dépôt GitHub → onglet **Actions** → dernière exécution verte « APK ».
-2. En bas, **Artifacts** → `AssistantBadge-apk` : télécharge le zip sur le téléphone et ouvre-le.
-3. Ouvre le fichier `.apk`. Android demande d'autoriser l'installation depuis cette source : accepte pour ton navigateur ou ton gestionnaire de fichiers.
-
-Chaque correction publiée sur le dépôt produit un nouvel APK en 5 minutes environ. Il s'installe par-dessus l'ancien.
-
-### 3. Premier lancement
-
-1. Accepte les permissions **Micro**, **Notifications** et **Appareils à proximité** (Bluetooth).
-2. Touche **Télécharger le modèle vocal** (41 Mo, en Wi-Fi de préférence).
-3. Saisis l'adresse de Katana (`https://katana.xxxx.ts.net`), puis touche **Tester la connexion**.
-4. Touche **Empêcher le téléphone de couper l'écoute** et accepte.
-5. Nothing Phone : Paramètres → Applis → Assistant Badge → Batterie → **Sans restriction**.
-6. Touche **Démarrer l'écoute**. Une notification permanente confirme que l'écoute tourne.
+Une mise à jour s'installe par-dessus l'ancienne version, sans rien perdre.
 
 ## Choisir le mot d'activation
 
@@ -58,11 +50,16 @@ Sensibilité : **Stricte** attend la fin de la phrase et un score de confiance �
 | Batterie | L'écoute permanente garde le processeur et le micro actifs. Non mesuré sur ton téléphone : compte plusieurs % par heure, et bien plus avec le micro Bluetooth en mode appel. Coupe l'écoute quand tu n'en as pas besoin |
 | iPhone | Impossible : iOS interdit à une appli hors App Store d'écouter un mot en continu. Il faudrait un compte développeur Apple (99 €/an) et Apple refuserait probablement ce genre d'appli |
 | Badge Bluetooth | L'option « micro Bluetooth » passe le badge en mode casque (16 kHz). Elle ne marche que si le badge se déclare comme casque. Sinon, garde le micro du téléphone |
-| Hors de chez toi | Katana doit être allumé et joignable par Tailscale. Le mot est détecté sans réseau, mais la réponse en a besoin |
-| Délai | 2 à 6 s entre la fin de ta phrase et la réponse (transcription + IA locale) |
+| Qualité de la reconnaissance | Le petit modèle Vosk fait des erreurs sur les noms propres et le vocabulaire technique, et ne met pas de ponctuation. Le cerveau IA corrige une partie. Pour mieux, active l'option Katana (Whisper) |
+| Cerveau IA | 2,6 Go de stockage, 2 à 3 Go de mémoire pendant l'utilisation. Premier chargement 10 s environ. Un compte rendu d'une heure prend plusieurs minutes et fait chauffer le téléphone |
+| Délai | Dictée, traduction, heure : 1 à 2 s. Question au cerveau IA : 3 à 10 s selon la longueur (non mesuré sur ton téléphone) |
 | Faux déclenchements | Possibles à la télé ou en conversation. Passe en « Stricte » ou change de mot |
 | Appels téléphoniques | Toujours impossible à capter depuis une appli (Android 10+). La commande « démarre la réunion » avec l'appel en haut-parleur reste la seule option |
 | Légal | Préviens toujours les participants avant d'enregistrer une réunion (art. 226-1 du Code pénal). Pas de patients en pharmacie |
+
+## Option Katana (facultatif)
+
+Pour une meilleure transcription (Whisper) et de meilleurs résumés : installe le contenu de `serveur/` sur Katana (voir `serveur/LISEZ-MOI.md`), puis coche « traiter sur mon PC » dans les réglages et saisis l'adresse Tailscale.
 
 ## Contenu du dépôt
 
@@ -70,6 +67,8 @@ Sensibilité : **Stricte** attend la fin de la phrase et un score de confiance �
 |---|---|
 | `app/src/main/java/app/assistantbadge/AssistantService.kt` | Écoute, détection du mot, commandes, réunion, Bluetooth |
 | `app/src/main/java/app/assistantbadge/MainActivity.kt` | Écran de réglages |
-| `serveur/` | Serveur Katana + appli web (PWA) |
+| `app/src/main/java/app/assistantbadge/Commands.kt` | Compréhension des commandes, traduction |
+| `app/src/main/java/app/assistantbadge/Brain.kt` | Cerveau IA local |
+| `serveur/` | Option Katana : serveur + appli web (PWA) |
 | `.github/workflows/build.yml` | Compilation automatique de l'APK |
 | `app/badge.jks` | Clé de signature (dépôt privé uniquement) : permet d'installer les mises à jour par-dessus |
