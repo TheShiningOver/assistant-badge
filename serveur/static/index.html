@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>Assistant Badge</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#e2e8f0; --mute:#94a3b8; --acc:#38bdf8; --rec:#ef4444; --ok:#22c55e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--txt);
+         padding:env(safe-area-inset-top) 0 calc(72px + env(safe-area-inset-bottom)); }
+  header { padding:14px 16px 8px; }
+  h1 { font-size:18px; margin:0 0 8px; display:flex; align-items:center; gap:8px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--mute); display:inline-block; }
+  .dot.ok { background:var(--ok); } .dot.ko { background:var(--rec); }
+  .row { display:flex; gap:8px; align-items:center; }
+  select, input[type=text] { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:15px; width:100%; }
+  label.small { font-size:12px; color:var(--mute); display:block; margin:10px 0 4px; }
+  main { padding:0 16px; }
+  section { display:none; } section.on { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin:12px 0; }
+  .big { width:100%; padding:22px; font-size:20px; font-weight:600; border:0; border-radius:16px; background:var(--acc); color:#0b1220; }
+  .big.rec { background:var(--rec); color:white; animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.7; } }
+  .duo { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .duo .big { padding:26px 8px; font-size:17px; }
+  .btn { background:transparent; color:var(--acc); border:1px solid var(--acc); border-radius:10px; padding:9px 12px; font-size:14px; }
+  .btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+  .out { white-space:pre-wrap; font-size:16px; line-height:1.45; min-height:40px; }
+  .mute { color:var(--mute); font-size:13px; }
+  .meter { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin-top:10px; }
+  .meter i { display:block; height:100%; width:0; background:var(--ok); transition:width .08s; }
+  .bubble { padding:10px 12px; border-radius:12px; margin:8px 0; }
+  .me { background:#0c4a6e; } .them { background:#3f3f46; }
+  .bubble .tr { font-size:18px; font-weight:600; margin-top:4px; }
+  .warn { border-color:#f59e0b; } .warn b { color:#fbbf24; }
+  nav { position:fixed; bottom:0; left:0; right:0; display:grid; grid-template-columns:repeat(5,1fr); background:#0b1220;
+        border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav button { background:none; border:0; color:var(--mute); padding:10px 0 8px; font-size:11px; }
+  nav button span { display:block; font-size:22px; }
+  nav button.on { color:var(--acc); }
+  details summary { cursor:pointer; color:var(--acc); }
+  .hist-item { border-top:1px solid var(--line); padding:10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="dot" id="srvDot"></span> Assistant Badge <span class="mute" id="srvTxt">connexion…</span></h1>
+  <div class="row">
+    <select id="mic" aria-label="Micro"></select>
+    <button class="btn" id="refreshMic" title="Rafraîchir la liste">↻</button>
+  </div>
+  <div class="mute" id="micInfo">Autorise le micro pour voir les entrées disponibles.</div>
+</header>
+
+<main>
+  <!-- DICTEE -->
+  <section id="s-dictee" class="on">
+    <div class="card">
+      <button class="big" id="dicBtn">🎙️ Dicter</button>
+      <div class="meter"><i id="dicMeter"></i></div>
+      <label class="small"><input type="checkbox" id="dicClean" checked> Mettre au propre (ponctuation, « euh », commandes « à la ligne »)</label>
+    </div>
+    <div class="card">
+      <div class="out" id="dicOut"><span class="mute">Le texte apparaîtra ici.</span></div>
+      <div class="btns">
+        <button class="btn" data-copy="dicOut">Copier</button>
+        <button class="btn" data-share="dicOut">Partager</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRADUCTION -->
+  <section id="s-trad">
+    <div class="card">
+      <label class="small">Langue de l'autre personne</label>
+      <select id="tradLang">
+        <option value="en">Anglais</option><option value="es">Espagnol</option><option value="de">Allemand</option>
+        <option value="it">Italien</option><option value="pt">Portugais</option><option value="ar">Arabe</option>
+        <option value="nl">Néerlandais</option><option value="pl">Polonais</option><option value="ro">Roumain</option>
+        <option value="tr">Turc</option><option value="uk">Ukrainien</option><option value="ru">Russe</option><option value="zh">Chinois</option>
+      </select>
+      <label class="small"><input type="checkbox" id="tradSpeak" checked> Lire la traduction à voix haute</label>
+      <div class="duo" style="margin-top:10px">
+        <button class="big" id="tradMe">🇫🇷 Je parle</button>
+        <button class="big" id="tradThem" style="background:#a78bfa">🌍 Il/elle parle</button>
+      </div>
+      <div class="meter"><i id="tradMeter"></i></div>
+      <p class="mute">Appuie une fois pour parler, une seconde fois pour traduire.</p>
+    </div>
+    <div id="tradLog"></div>
+  </section>
+
+  <!-- REUNION -->
+  <section id="s-reu">
+    <div class="card">
+      <label class="small">Titre</label>
+      <input type="text" id="reuTitle" placeholder="Ex. Point équipe SAUR">
+      <label class="small"><input type="checkbox" id="reuConsent"> Tous les participants sont informés et d'accord pour l'enregistrement</label>
+      <div style="margin-top:12px"><button class="big" id="reuBtn">⏺️ Démarrer la réunion</button></div>
+      <div class="meter"><i id="reuMeter"></i></div>
+      <p class="mute" id="reuTimer">L'écran reste allumé pendant l'enregistrement. Ne ferme pas l'appli.</p>
+    </div>
+    <div class="card" id="reuRecover" style="display:none">
+      <b>Un enregistrement interrompu a été retrouvé.</b>
+      <div class="btns"><button class="btn" id="reuRecoverGo">Le traiter</button><button class="btn" id="reuRecoverDrop">Le supprimer</button></div>
+    </div>
+    <div class="card">
+      <div class="out" id="reuOut"><span class="mute">Le compte rendu apparaîtra ici.</span></div>
+      <div class="btns">
+        <button class="btn" data-copy="reuOut">Copier</button>
+        <button class="btn" data-share="reuOut">Partager</button>
+        <button class="btn" id="reuAudio" style="display:none">Télécharger l'audio</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- APPEL -->
+  <section id="s-appel">
+    <div class="card warn">
+      <b>Ce que l'appli ne peut pas faire</b>
+      <p>Aucune appli ne peut capter le son d'un appel téléphonique sur Android 10+ ni sur iPhone : le système le bloque. Pour un appel, il reste deux options :</p>
+      <ol>
+        <li><b>Enregistreur d'appels intégré</b> du téléphone (Pixel, Samsung, Xiaomi selon les modèles et les pays), puis importe le fichier ci-dessous.</li>
+        <li><b>Haut-parleur</b> : mets l'appel en haut-parleur et lance l'onglet Réunion (qualité moyenne).</li>
+      </ol>
+      <p><b>Obligatoire :</b> préviens ton interlocuteur et obtiens son accord avant d'enregistrer. Enregistrer quelqu'un à son insu est un délit (art. 226-1 du Code pénal).</p>
+    </div>
+    <div class="card">
+      <label class="small">Importer un fichier audio (appel, mémo, réunion)</label>
+      <input type="file" id="fileIn" accept="audio/*,video/*">
+      <label class="small"><input type="checkbox" id="fileSum" checked> Faire un compte rendu</label>
+      <div class="btns"><button class="btn" id="fileGo">Transcrire</button></div>
+      <div class="out" id="fileOut" style="margin-top:10px"></div>
+      <div class="btns"><button class="btn" data-copy="fileOut">Copier</button><button class="btn" data-share="fileOut">Partager</button></div>
+    </div>
+  </section>
+
+  <!-- HISTORIQUE -->
+  <section id="s-hist">
+    <div class="card"><div id="histList" class="mute">Rien pour l'instant.</div>
+      <div class="btns"><button class="btn" id="histClear">Tout effacer</button></div>
+      <p class="mute">L'historique reste sur ce téléphone uniquement.</p>
+    </div>
+  </section>
+</main>
+
+<nav>
+  <button data-tab="dictee" class="on"><span>🎙️</span>Dictée</button>
+  <button data-tab="trad"><span>🌍</span>Traduction</button>
+  <button data-tab="reu"><span>👥</span>Réunion</button>
+  <button data-tab="appel"><span>📞</span>Appel</button>
+  <button data-tab="hist"><span>🕘</span>Historique</button>
+</nav>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const LS_MIC = "badge.mic", LS_HIST = "badge.hist";
+
+/* ---------- Navigation ---------- */
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === "s-" + b.dataset.tab));
+  if (b.dataset.tab === "hist") renderHist();
+});
+
+/* ---------- Serveur ---------- */
+async function health() {
+  try {
+    const r = await fetch("/health", { cache: "no-store" });
+    const j = await r.json();
+    $("srvDot").className = "dot " + (j.ollama === "ok" ? "ok" : "ko");
+    $("srvTxt").textContent = j.ollama === "ok" ? "Katana prêt" : "Whisper OK · Ollama : " + j.ollama;
+  } catch { $("srvDot").className = "dot ko"; $("srvTxt").textContent = "Katana injoignable"; }
+}
+health(); setInterval(health, 30000);
+
+async function api(path, body) {
+  const r = await fetch(path, body instanceof FormData ? { method: "POST", body } :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.text()).slice(0, 200));
+  return r.json();
+}
+async function transcribe(blob, language) {
+  const fd = new FormData();
+  const ext = (blob.type.includes("mp4") || blob.type.includes("m4a")) ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+  fd.append("file", blob, (blob.name || "audio." + ext));
+  fd.append("language", language ?? "fr");
+  return api("/transcribe", fd);
+}
+
+/* ---------- Micros (badge Bluetooth ou micro du téléphone) ---------- */
+async function listMics() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  const saved = localStorage.getItem(LS_MIC) || "";
+  $("mic").innerHTML = devs.map((d, i) =>
+    `<option value="${d.deviceId}" ${d.deviceId === saved ? "selected" : ""}>${d.label || "Micro " + (i + 1)}</option>`).join("")
+    || '<option value="">Micro par défaut</option>';
+}
+$("mic").onchange = () => localStorage.setItem(LS_MIC, $("mic").value);
+$("refreshMic").onclick = async () => { await getStream().then(s => s.getTracks().forEach(t => t.stop())).catch(() => {}); listMics(); };
+navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
+
+async function getStream() {
+  const id = $("mic").value;
+  const s = await navigator.mediaDevices.getUserMedia({ audio: {
+    deviceId: id ? { exact: id } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const label = s.getAudioTracks()[0]?.label || "micro par défaut";
+  $("micInfo").textContent = "Entrée active : " + label;
+  return s;
+}
+
+/* ---------- Enregistreur générique ---------- */
+function pickMime() {
+  for (const m of ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm"])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  return "";
+}
+class Recorder {
+  constructor(meterEl, onChunk) { this.meterEl = meterEl; this.onChunk = onChunk; this.chunks = []; }
+  async start() {
+    this.stream = await getStream();
+    listMics();
+    const mime = pickMime();
+    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime } : undefined);
+    this.mime = this.rec.mimeType || mime || "audio/webm";
+    this.chunks = [];
+    this.rec.ondataavailable = e => { if (e.data.size) { this.chunks.push(e.data); this.onChunk && this.onChunk(e.data); } };
+    this.rec.start(5000);
+    // vu-mètre : confirme visuellement que le badge capte bien
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const an = ctx.createAnalyser(); an.fftSize = 512;
+    ctx.createMediaStreamSource(this.stream).connect(an);
+    const buf = new Uint8Array(an.fftSize); this.ctx = ctx;
+    const loop = () => { if (!this.rec || this.rec.state !== "recording") { this.meterEl.style.width = "0"; return; }
+      an.getByteTimeDomainData(buf); let m = 0; for (const v of buf) m = Math.max(m, Math.abs(v - 128));
+      this.meterEl.style.width = Math.min(100, m * 1.6) + "%"; requestAnimationFrame(loop); };
+    loop();
+  }
+  stop() {
+    return new Promise(res => {
+      this.rec.onstop = () => { this.stream.getTracks().forEach(t => t.stop()); this.ctx?.close();
+        res(new Blob(this.chunks, { type: this.mime })); };
+      this.rec.stop();
+    });
+  }
+  get on() { return this.rec && this.rec.state === "recording"; }
+}
+
+/* ---------- Historique local ---------- */
+function addHist(kind, text) {
+  const h = JSON.parse(localStorage.getItem(LS_HIST) || "[]");
+  h.unshift({ kind, text, at: new Date().toLocaleString("fr-FR") });
+  localStorage.setItem(LS_HIST, JSON.stringify(h.slice(0, 50)));
+}
+function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function renderHist() {
+  const h = JSON.parse(localStorage.getItem(LS_HIST) || "[]");
+  $("histList").innerHTML = h.length ? h.map(x =>
+    `<div class="hist-item"><details><summary>${x.kind} · ${x.at}</summary><div class="out">${esc(x.text)}</div></details></div>`).join("")
+    : "Rien pour l'instant.";
+}
+$("histClear").onclick = () => { localStorage.removeItem(LS_HIST); renderHist(); };
+
+/* ---------- Copier / partager ---------- */
+document.addEventListener("click", async e => {
+  const c = e.target.dataset.copy, s = e.target.dataset.share;
+  if (c) { await navigator.clipboard.writeText($(c).innerText); e.target.textContent = "Copié ✓"; setTimeout(() => e.target.textContent = "Copier", 1500); }
+  if (s) { const t = $(s).innerText; navigator.share ? navigator.share({ text: t }).catch(() => {}) : navigator.clipboard.writeText(t); }
+});
+
+function busy(btn, label) { btn.disabled = true; btn.classList.remove("rec"); btn.textContent = label; }
+function fail(el, err) { el.innerHTML = `<span style="color:#f87171">Erreur : ${esc(String(err.message || err))}</span>`; }
+
+/* ---------- DICTEE ---------- */
+let dic = null;
+$("dicBtn").onclick = async () => {
+  const b = $("dicBtn");
+  if (!dic?.on) {
+    try { dic = new Recorder($("dicMeter")); await dic.start(); b.classList.add("rec"); b.textContent = "⏹️ Terminer"; }
+    catch (e) { fail($("dicOut"), e); }
+    return;
+  }
+  const blob = await dic.stop(); busy(b, "Transcription…");
+  try {
+    let { text } = await transcribe(blob, "fr");
+    if ($("dicClean").checked && text) { b.textContent = "Mise au propre…"; text = (await api("/clean", { text })).text; }
+    $("dicOut").textContent = text || "(rien entendu)";
+    if (text) addHist("Dictée", text);
+  } catch (e) { fail($("dicOut"), e); }
+  b.disabled = false; b.textContent = "🎙️ Dicter";
+};
+
+/* ---------- TRADUCTION ---------- */
+let tr = null, trWho = null;
+const LANG_NAMES = { fr: "fr-FR", en: "en-GB", es: "es-ES", de: "de-DE", it: "it-IT", pt: "pt-PT", ar: "ar-SA", nl: "nl-NL",
+  pl: "pl-PL", ro: "ro-RO", tr: "tr-TR", uk: "uk-UA", ru: "ru-RU", zh: "zh-CN" };
+function speak(text, lang) {
+  if (!$("tradSpeak").checked || !("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text); u.lang = LANG_NAMES[lang] || lang; speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+async function tradToggle(who) {
+  const btn = who === "me" ? $("tradMe") : $("tradThem"), other = who === "me" ? $("tradThem") : $("tradMe");
+  const label = who === "me" ? "🇫🇷 Je parle" : "🌍 Il/elle parle";
+  if (!tr?.on) {
+    try { tr = new Recorder($("tradMeter")); await tr.start(); trWho = who; btn.classList.add("rec"); btn.textContent = "⏹️ Traduire"; other.disabled = true; }
+    catch (e) { alertBox(e); }
+    return;
+  }
+  if (trWho !== who) return;
+  const blob = await tr.stop(); busy(btn, "…");
+  const other_lang = $("tradLang").value;
+  const src = who === "me" ? "fr" : other_lang, dst = who === "me" ? other_lang : "fr";
+  try {
+    const { text } = await transcribe(blob, src);
+    const { translation } = text ? await api("/translate", { text, target: dst }) : { translation: "" };
+    const div = document.createElement("div");
+    div.className = "bubble " + (who === "me" ? "me" : "them");
+    div.innerHTML = `<div class="mute">${esc(text || "(rien entendu)")}</div><div class="tr">${esc(translation)}</div>`;
+    $("tradLog").prepend(div);
+    if (translation) { speak(translation, dst); addHist("Traduction", text + "\n→ " + translation); }
+  } catch (e) { alertBox(e); }
+  btn.disabled = false; btn.textContent = label; other.disabled = false;
+}
+function alertBox(e) { const d = document.createElement("div"); d.className = "card warn"; d.textContent = "Erreur : " + (e.message || e); $("tradLog").prepend(d); }
+$("tradMe").onclick = () => tradToggle("me");
+$("tradThem").onclick = () => tradToggle("them");
+
+/* ---------- REUNION (sauvegarde continue pour ne rien perdre) ---------- */
+const DB = { open() { return new Promise((res, rej) => { const r = indexedDB.open("badge", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("chunks", { autoIncrement: true }); r.onsuccess = () => res(r.result); r.onerror = rej; }); },
+  async add(blob) { const db = await this.open(); db.transaction("chunks", "readwrite").objectStore("chunks").add(blob); },
+  async all() { const db = await this.open(); return new Promise(res => { const q = db.transaction("chunks").objectStore("chunks").getAll(); q.onsuccess = () => res(q.result); }); },
+  async clear() { const db = await this.open(); db.transaction("chunks", "readwrite").objectStore("chunks").clear(); } };
+
+let reu = null, reuT0 = 0, reuTick = null, wake = null, lastBlob = null;
+$("reuBtn").onclick = async () => {
+  const b = $("reuBtn");
+  if (!reu?.on) {
+    if (!$("reuConsent").checked) { $("reuTimer").textContent = "Coche d'abord la case de consentement."; return; }
+    try {
+      await DB.clear();
+      reu = new Recorder($("reuMeter"), c => DB.add(c)); await reu.start();
+      try { wake = await navigator.wakeLock?.request("screen"); } catch {}
+      reuT0 = Date.now(); b.classList.add("rec"); b.textContent = "⏹️ Terminer la réunion";
+      reuTick = setInterval(() => { const s = Math.floor((Date.now() - reuT0) / 1000);
+        $("reuTimer").textContent = `Enregistrement : ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }, 1000);
+    } catch (e) { fail($("reuOut"), e); }
+    return;
+  }
+  clearInterval(reuTick); wake?.release?.(); wake = null;
+  const blob = await reu.stop(); busy(b, "Transcription en cours…");
+  await processMeeting(blob, $("reuTitle").value || "Réunion", "réunion", $("reuOut"));
+  b.disabled = false; b.textContent = "⏺️ Démarrer la réunion";
+};
+async function processMeeting(blob, title, kind, outEl) {
+  lastBlob = blob; $("reuAudio").style.display = "";
+  outEl.textContent = "Transcription sur Katana… (compte 1 à 2 min par heure d'audio avec la carte graphique)";
+  try {
+    const t = await transcribe(blob, "fr");
+    outEl.textContent = "Résumé en cours…";
+    const s = await api("/summarize", { text: t.text, timestamped: t.text_timestamped, title, kind });
+    outEl.textContent = s.markdown + (s.saved_to ? `\n\n(Enregistré sur Katana : ${s.saved_to})` : "");
+    addHist(kind === "appel" ? "Appel" : "Réunion", s.markdown);
+    await DB.clear(); $("reuRecover").style.display = "none";
+  } catch (e) { fail(outEl, e); }
+}
+$("reuAudio").onclick = () => { if (!lastBlob) return; const a = document.createElement("a");
+  a.href = URL.createObjectURL(lastBlob); a.download = "reunion-" + Date.now() + (lastBlob.type.includes("mp4") ? ".m4a" : ".webm"); a.click(); };
+DB.all().then(c => { if (c.length) $("reuRecover").style.display = ""; }).catch(() => {});
+$("reuRecoverGo").onclick = async () => { const c = await DB.all(); processMeeting(new Blob(c, { type: c[0]?.type || "audio/webm" }), "Réunion récupérée", "réunion", $("reuOut")); };
+$("reuRecoverDrop").onclick = async () => { await DB.clear(); $("reuRecover").style.display = "none"; };
+
+/* ---------- APPEL : import de fichier ---------- */
+$("fileGo").onclick = async () => {
+  const f = $("fileIn").files[0]; if (!f) return;
+  $("fileOut").textContent = "Transcription…";
+  try {
+    if ($("fileSum").checked) {
+      const t = await transcribe(f, "");
+      $("fileOut").textContent = "Résumé…";
+      const s = await api("/summarize", { text: t.text, timestamped: t.text_timestamped, title: f.name.replace(/\.[^.]+$/, ""), kind: "appel" });
+      $("fileOut").textContent = s.markdown; addHist("Appel", s.markdown);
+    } else {
+      const t = await transcribe(f, ""); $("fileOut").textContent = t.text_timestamped; addHist("Fichier", t.text);
+    }
+  } catch (e) { fail($("fileOut"), e); }
+};
+
+/* ---------- Démarrage ---------- */
+listMics();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+</script>
+</body>
+</html>
